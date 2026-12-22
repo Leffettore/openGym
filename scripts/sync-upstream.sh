@@ -1,6 +1,7 @@
 #!/bin/sh
 # Pulls new commits from the original repository (DuarteSantos8/openGym) into this checkout
-# and rebuilds the stack when something changed. Meant for cron, e.g. every night at 4:
+# and rebuilds when something changed: docker compose if there is docker, else the systemd user
+# services opengym-api and opengym-web (put node on PATH in the cron line). Nightly at 4:
 #   0 4 * * * /path/to/openGym/scripts/sync-upstream.sh >> /path/to/openGym/sync-upstream.log 2>&1
 # A merge conflict aborts the merge and exits non-zero; nothing is rebuilt.
 set -eu
@@ -17,7 +18,17 @@ git fetch --quiet upstream "$BRANCH"
 
 before=$(git rev-parse HEAD)
 git merge --no-edit "upstream/$BRANCH" || { git merge --abort; echo "sync-upstream: conflict, merge aborted"; exit 1; }
-[ "$(git rev-parse HEAD)" = "$before" ] && { echo "$(date -Is) up to date"; exit 0; }
+head=$(git rev-parse HEAD)
+# The last commit that was built, so a failed build is retried the next night.
+[ "$(cat .git/sync-built 2>/dev/null)" = "$head" ] && { echo "$(date -Is) up to date"; exit 0; }
 
-echo "$(date -Is) updated $before -> $(git rev-parse HEAD), rebuilding"
-docker compose up -d --build
+echo "$(date -Is) updated $before -> $head, rebuilding"
+if command -v docker >/dev/null 2>&1; then
+  docker compose up -d --build
+else
+  (cd api && npm ci --omit=dev --no-audit --no-fund)
+  (cd frontend && npm ci --no-audit --no-fund && npm run build)
+  XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} systemctl --user restart opengym-api opengym-web
+fi
+echo "$head" > .git/sync-built
+echo "$(date -Is) done"
